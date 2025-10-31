@@ -105,6 +105,33 @@
             color: var(--gray);
         }
 
+        .chat-types {
+            padding: 15px 20px;
+            border-bottom: 1px solid var(--light-gray);
+        }
+
+        .chat-type-buttons {
+            display: flex;
+            gap: 10px;
+        }
+
+        .chat-type-btn {
+            flex: 1;
+            padding: 8px 12px;
+            border: 1px solid var(--light-gray);
+            background: white;
+            border-radius: var(--border-radius);
+            cursor: pointer;
+            transition: var(--transition);
+            font-size: 0.9rem;
+        }
+
+        .chat-type-btn.active {
+            background: var(--primary);
+            color: white;
+            border-color: var(--primary);
+        }
+
         .online-users {
             flex: 1;
             padding: 20px;
@@ -150,6 +177,15 @@
         .user-item.active {
             background: var(--primary);
             color: white;
+        }
+
+        .user-item.unread::after {
+            content: '';
+            width: 8px;
+            height: 8px;
+            background: var(--danger);
+            border-radius: 50%;
+            margin-left: auto;
         }
 
         .user-status {
@@ -201,6 +237,15 @@
         .chat-info p {
             font-size: 0.9rem;
             color: var(--gray);
+        }
+
+        .private-chat-indicator {
+            background: var(--success);
+            color: white;
+            padding: 4px 8px;
+            border-radius: 12px;
+            font-size: 0.8rem;
+            margin-left: 10px;
         }
 
         .connection-status {
@@ -286,6 +331,10 @@
             color: var(--dark);
             border: 1px solid var(--light-gray);
             border-bottom-left-radius: 5px;
+        }
+
+        .message.private {
+            border-left: 4px solid var(--success);
         }
 
         .message.system {
@@ -553,6 +602,13 @@
                     <p id="userStatus">Offline</p>
                 </div>
             </div>
+
+            <div class="chat-types">
+                <div class="chat-type-buttons">
+                    <button class="chat-type-btn active" id="groupChatBtn">Group Chat</button>
+                    <button class="chat-type-btn" id="privateChatBtn">Private Chat</button>
+                </div>
+            </div>
             
             <div class="online-users">
                 <h3>
@@ -569,8 +625,8 @@
         <div class="chat-area">
             <div class="chat-header">
                 <div class="chat-info">
-                    <h2>General Chat</h2>
-                    <p>Connect with everyone in the group</p>
+                    <h2 id="chatTitle">General Chat</h2>
+                    <p id="chatSubtitle">Connect with everyone in the group</p>
                 </div>
                 <div class="connection-status" id="connectionStatus">
                     <div class="status-dot"></div>
@@ -626,6 +682,10 @@
         const connectionStatus = document.getElementById('connectionStatus');
         const clearChatBtn = document.getElementById('clearChatBtn');
         const themeToggle = document.getElementById('themeToggle');
+        const groupChatBtn = document.getElementById('groupChatBtn');
+        const privateChatBtn = document.getElementById('privateChatBtn');
+        const chatTitle = document.getElementById('chatTitle');
+        const chatSubtitle = document.getElementById('chatSubtitle');
 
         // Chat state
         let username = '';
@@ -633,6 +693,9 @@
         let isConnected = false;
         let typingTimer = null;
         let isTyping = false;
+        let currentChatType = 'group'; // 'group' or 'private'
+        let privateChatWith = null; // Username of the person we're privately chatting with
+        let unreadPrivateMessages = new Set(); // Track unread private messages
 
         // Initialize Socket.io connection
         function initializeSocket() {
@@ -661,7 +724,11 @@
             });
 
             socket.on('receive_message', (data) => {
-                addMessage(data.username, data.message, data.timestamp, data.userId !== socket.id);
+                if (data.isPrivate) {
+                    handlePrivateMessage(data);
+                } else {
+                    addMessage(data.username, data.message, data.timestamp, data.userId !== socket.id, false);
+                }
             });
 
             socket.on('user_joined', (data) => {
@@ -676,12 +743,19 @@
                 updateUsersList(users);
             });
 
-            socket.on('user_typing', (typingUsername) => {
-                showTypingIndicator(typingUsername);
+            socket.on('user_typing', (data) => {
+                if (data.isPrivate && data.fromUser === privateChatWith) {
+                    showTypingIndicator(data.username);
+                } else if (!data.isPrivate && currentChatType === 'group') {
+                    showTypingIndicator(data.username);
+                }
             });
 
-            socket.on('user_stop_typing', () => {
-                hideTypingIndicator();
+            socket.on('user_stop_typing', (data) => {
+                if ((data.isPrivate && data.fromUser === privateChatWith) || 
+                    (!data.isPrivate && currentChatType === 'group')) {
+                    hideTypingIndicator();
+                }
             });
 
             socket.on('join_error', (error) => {
@@ -691,6 +765,81 @@
             socket.on('error', (error) => {
                 showError(error);
             });
+
+            socket.on('private_message_request', (data) => {
+                handlePrivateMessageRequest(data);
+            });
+        }
+
+        // Handle private message request
+        function handlePrivateMessageRequest(data) {
+            const { fromUser, message, timestamp } = data;
+            
+            // If we're not already in a private chat with this user, mark as unread
+            if (currentChatType !== 'private' || privateChatWith !== fromUser) {
+                unreadPrivateMessages.add(fromUser);
+                updateUsersList(Array.from(usersList.dataset.users ? JSON.parse(usersList.dataset.users) : []));
+            }
+            
+            // Add the private message
+            addMessage(fromUser, message, timestamp, true, true);
+        }
+
+        // Handle private message
+        function handlePrivateMessage(data) {
+            const { fromUser, message, timestamp } = data;
+            
+            // If we're in private chat with this user, show the message
+            if (currentChatType === 'private' && privateChatWith === fromUser) {
+                addMessage(fromUser, message, timestamp, true, true);
+            } else {
+                // Otherwise, mark as unread and store the message
+                unreadPrivateMessages.add(fromUser);
+                updateUsersList(Array.from(usersList.dataset.users ? JSON.parse(usersList.dataset.users) : []));
+                addMessage(fromUser, message, timestamp, true, true);
+            }
+        }
+
+        // Switch between group and private chat
+        function switchChatType(type) {
+            currentChatType = type;
+            
+            if (type === 'group') {
+                groupChatBtn.classList.add('active');
+                privateChatBtn.classList.remove('active');
+                privateChatWith = null;
+                chatTitle.textContent = 'General Chat';
+                chatSubtitle.textContent = 'Connect with everyone in the group';
+                clearChat();
+                addSystemMessage('Switched to group chat');
+            } else {
+                groupChatBtn.classList.remove('active');
+                privateChatBtn.classList.add('active');
+                chatTitle.textContent = 'Private Chat';
+                chatSubtitle.textContent = 'Select a user to start private messaging';
+                clearChat();
+                addSystemMessage('Select a user from the list to start a private chat');
+            }
+        }
+
+        // Start private chat with a user
+        function startPrivateChat(withUser) {
+            if (withUser === username) {
+                showError('You cannot start a private chat with yourself');
+                return;
+            }
+            
+            privateChatWith = withUser;
+            currentChatType = 'private';
+            switchChatType('private');
+            chatTitle.textContent = `Private Chat with ${withUser}`;
+            chatSubtitle.textContent = 'Private conversation';
+            clearChat();
+            addSystemMessage(`Started private chat with ${withUser}`);
+            
+            // Remove unread indicator
+            unreadPrivateMessages.delete(withUser);
+            updateUsersList(Array.from(usersList.dataset.users ? JSON.parse(usersList.dataset.users) : []));
         }
 
         // Initialize the chat
@@ -730,13 +879,20 @@
         }
 
         // Add a message to the chat
-        function addMessage(sender, content, timestamp, isReceived = true) {
+        function addMessage(sender, content, timestamp, isReceived = true, isPrivate = false) {
             const messageDiv = document.createElement('div');
             messageDiv.className = `message ${isReceived ? 'received' : 'sent'}`;
+            if (isPrivate) {
+                messageDiv.classList.add('private');
+            }
             
             const messageHeader = document.createElement('div');
             messageHeader.className = 'message-header';
-            messageHeader.innerHTML = `<span>${isReceived ? sender : 'You'}</span>`;
+            let headerText = isReceived ? sender : 'You';
+            if (isPrivate) {
+                headerText += ' (Private)';
+            }
+            messageHeader.innerHTML = `<span>${headerText}</span>`;
             
             const messageContent = document.createElement('div');
             messageContent.className = 'message-content';
@@ -785,7 +941,19 @@
             const content = messageInput.value.trim();
             if (!content || !isConnected) return;
             
-            socket.emit('send_message', { message: content });
+            if (currentChatType === 'private' && privateChatWith) {
+                // Send private message
+                socket.emit('send_private_message', { 
+                    toUser: privateChatWith, 
+                    message: content 
+                });
+                addMessage(privateChatWith, content, getCurrentTime(), false, true);
+            } else {
+                // Send group message
+                socket.emit('send_message', { message: content });
+                addMessage(username, content, getCurrentTime(), false, false);
+            }
+            
             messageInput.value = '';
             
             // Stop typing indicator
@@ -796,7 +964,15 @@
         function handleTyping() {
             if (!isTyping && isConnected) {
                 isTyping = true;
-                socket.emit('typing_start');
+                
+                if (currentChatType === 'private' && privateChatWith) {
+                    socket.emit('typing_start', { 
+                        isPrivate: true, 
+                        toUser: privateChatWith 
+                    });
+                } else {
+                    socket.emit('typing_start', { isPrivate: false });
+                }
             }
             
             // Clear previous timer
@@ -811,7 +987,15 @@
         function stopTyping() {
             if (isTyping && isConnected) {
                 isTyping = false;
-                socket.emit('typing_stop');
+                
+                if (currentChatType === 'private' && privateChatWith) {
+                    socket.emit('typing_stop', { 
+                        isPrivate: true, 
+                        toUser: privateChatWith 
+                    });
+                } else {
+                    socket.emit('typing_stop', { isPrivate: false });
+                }
             }
             
             if (typingTimer) {
@@ -832,19 +1016,37 @@
         // Update users list
         function updateUsersList(users) {
             usersList.innerHTML = '';
+            usersList.dataset.users = JSON.stringify(users);
             onlineCount.textContent = users.length;
             
             users.forEach(user => {
                 const userItem = document.createElement('div');
                 userItem.className = 'user-item';
-                if (user.username === username) {
+                
+                // Highlight if this is the current private chat
+                if (currentChatType === 'private' && privateChatWith === user.username) {
                     userItem.classList.add('active');
+                }
+                
+                // Add unread indicator for private messages
+                if (unreadPrivateMessages.has(user.username)) {
+                    userItem.classList.add('unread');
                 }
                 
                 userItem.innerHTML = `
                     <div class="user-status"></div>
                     <span>${user.username} ${user.username === username ? '(You)' : ''}</span>
                 `;
+                
+                // Only make clickable if it's not the current user
+                if (user.username !== username) {
+                    userItem.style.cursor = 'pointer';
+                    userItem.addEventListener('click', () => {
+                        if (currentChatType === 'private') {
+                            startPrivateChat(user.username);
+                        }
+                    });
+                }
                 
                 usersList.appendChild(userItem);
             });
@@ -876,10 +1078,7 @@
 
         // Clear chat
         function clearChat() {
-            if (confirm('Are you sure you want to clear all messages?')) {
-                messagesContainer.innerHTML = '';
-                addSystemMessage('Chat cleared');
-            }
+            messagesContainer.innerHTML = '';
         }
 
         // Toggle theme
@@ -909,22 +1108,23 @@
 
         // Event Listeners
         joinButton.addEventListener('click', initChat);
-        
         usernameInput.addEventListener('keypress', (e) => {
             if (e.key === 'Enter') initChat();
         });
-        
         sendButton.addEventListener('click', sendMessage);
-        
         messageInput.addEventListener('keypress', (e) => {
             if (e.key === 'Enter') sendMessage();
         });
-        
         messageInput.addEventListener('input', handleTyping);
-        
-        clearChatBtn.addEventListener('click', clearChat);
-        
+        clearChatBtn.addEventListener('click', () => {
+            if (confirm('Are you sure you want to clear all messages?')) {
+                clearChat();
+                addSystemMessage('Chat cleared');
+            }
+        });
         themeToggle.addEventListener('click', toggleTheme);
+        groupChatBtn.addEventListener('click', () => switchChatType('group'));
+        privateChatBtn.addEventListener('click', () => switchChatType('private'));
 
         // Add dark theme styles
         const style = document.createElement('style');
@@ -997,6 +1197,17 @@
             
             body.dark-theme .chat-info p {
                 color: #bdc3c7;
+            }
+
+            body.dark-theme .chat-type-btn {
+                background: #3a506b;
+                color: #ecf0f1;
+                border-color: #465c7a;
+            }
+
+            body.dark-theme .chat-type-btn.active {
+                background: var(--primary);
+                color: white;
             }
         `;
         document.head.appendChild(style);
